@@ -1,0 +1,693 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Visor MVT - Google Maps + Canvas</title>
+
+    <style>
+        html, body, #map {
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+        }
+
+        #estado {
+            position: absolute;
+            z-index: 100;
+            top: 15px;
+            left: 15px;
+            max-width: 350px;
+            background: white;
+            padding: 14px;
+            border-radius: 7px;
+            box-shadow: 0 2px 8px #0004;
+            font: 13px Arial, sans-serif;
+        }
+    </style>
+</head>
+
+<body>
+
+<div id="estado">Preparando bibliotecas...</div>
+<div id="map"></div>
+
+<script type="module">
+
+    import { VectorTile } from
+        "https://esm.sh/@mapbox/vector-tile@2.0.4";
+
+    import Pbf from
+        "https://esm.sh/pbf@3.2.1";
+
+    console.log("[1] Bibliotecas MVT cargadas");
+
+    // Sustituye este texto por tu clave restringida de Google Maps.
+    const API_KEY = "AIzaSyCw42oKA6idOiNV51RXLHzRwYwn7MerDBI";
+
+    const MAP_ID = "f783d4767a5c1988";
+
+    const MIN_ZOOM = 5;
+    const MAX_ZOOM = 16;
+
+    const COLOR_POLIGONO = "rgba(138,56,128,0.30)";
+
+    const estado = document.getElementById("estado");
+
+    function informar(mensaje) {
+        estado.textContent = mensaje;
+        console.log("[VISOR]", mensaje);
+    }
+
+    // --------------------------------------------------
+    // 1. CONVERSIÓN DE COORDENADAS A ÍNDICES DE TESela
+    // --------------------------------------------------
+
+    function tileX(lon, z) {
+        return Math.floor(
+            (lon + 180) / 360 * Math.pow(2, z)
+        );
+    }
+
+    function tileY(lat, z) {
+
+        const n = Math.pow(2, z);
+
+        lat = Math.max(
+            -85.05112878,
+            Math.min(85.05112878, lat)
+        );
+
+        const rad = lat * Math.PI / 180;
+
+        return Math.floor(
+            (1 - Math.asinh(Math.tan(rad)) / Math.PI)
+            / 2 * n
+        );
+    }
+
+    // Esquina geográfica de una tesela.
+    // Admite X sin normalizar para conservar el mundo proyectado.
+    function tileCorner(x, y, z) {
+
+        const n = Math.pow(2, z);
+
+        return {
+            lat: Math.atan(
+                Math.sinh(Math.PI * (1 - 2 * y / n))
+            ) * 180 / Math.PI,
+
+            lng: x / n * 360 - 180
+        };
+    }
+
+    // --------------------------------------------------
+    // 2. INICIALIZACIÓN DE GOOGLE MAPS
+    // --------------------------------------------------
+
+    function iniciarMapa() {
+
+        console.log("[2] Google Maps disponible");
+
+        const mapa = new google.maps.Map(
+            document.getElementById("map"),
+            {
+                center: {
+                    lat: 19.381114,
+                    lng: -99.225769
+                },
+
+                zoom: 10,
+
+                minZoom: MIN_ZOOM,
+                maxZoom: MAX_ZOOM,
+
+                mapId: MAP_ID,
+
+                mapTypeControl: true,
+                streetViewControl: false
+            }
+        );
+
+        console.log("[3] Mapa creado");
+
+        // --------------------------------------------------
+        // 3. OVERLAY MVT + CANVAS
+        // --------------------------------------------------
+
+        class MVTCanvasOverlay extends google.maps.OverlayView {
+
+            constructor(map) {
+
+                super();
+
+                this.map = map;
+
+                this.canvas = null;
+                this.ctx = null;
+
+                this.cache = new Map();
+
+                this.renderVersion = 0;
+
+                this.width = 0;
+                this.height = 0;
+                this.dpr = 1;
+            }
+
+            // --------------------------------------------------
+            // 3.1 CREAR CANVAS
+            // --------------------------------------------------
+
+            onAdd() {
+
+                this.canvas = document.createElement("canvas");
+
+                this.ctx = this.canvas.getContext("2d", {
+                    alpha: true
+                });
+
+                if (!this.ctx) {
+                    informar("No se pudo crear el contexto Canvas 2D.");
+                    return;
+                }
+
+                this.canvas.style.position = "absolute";
+                this.canvas.style.pointerEvents = "none";
+
+                this.canvas.style.left = "0px";
+                this.canvas.style.top = "0px";
+
+                this.canvas.style.margin = "0";
+                this.canvas.style.padding = "0";
+                this.canvas.style.border = "0";
+
+                this.getPanes().overlayLayer.appendChild(
+                    this.canvas
+                );
+
+                console.log("[4] Canvas agregado al overlayLayer");
+            }
+
+            // --------------------------------------------------
+            // 3.2 DIMENSIONAR Y POSICIONAR CANVAS
+            // --------------------------------------------------
+
+            actualizarCanvas() {
+
+                if (!this.canvas || !this.ctx) return false;
+
+                const div = this.map.getDiv();
+
+                const width = div.clientWidth;
+                const height = div.clientHeight;
+
+                const dpr = window.devicePixelRatio || 1;
+
+                if (width <= 0 || height <= 0) {
+                    return false;
+                }
+
+                const nuevoAncho = Math.round(width * dpr);
+                const nuevoAlto = Math.round(height * dpr);
+
+                // Solo cambiar backing store cuando sea necesario.
+                if (
+                    this.canvas.width !== nuevoAncho ||
+                    this.canvas.height !== nuevoAlto
+                ) {
+
+                    this.canvas.width = nuevoAncho;
+                    this.canvas.height = nuevoAlto;
+                }
+
+                this.canvas.style.width = width + "px";
+                this.canvas.style.height = height + "px";
+
+                /*
+                 * IMPORTANTE:
+                 *
+                 * overlayLayer tiene su origen en el centro
+                 * del mapa.
+                 *
+                 * El Canvas debe comenzar en la esquina
+                 * superior izquierda del mapa.
+                 *
+                 * Por eso desplazamos el Canvas media pantalla
+                 * hacia arriba y hacia la izquierda.
+                 */
+
+                this.canvas.style.left = (-width / 2) + "px";
+                this.canvas.style.top = (-height / 2) + "px";
+
+                this.width = width;
+                this.height = height;
+                this.dpr = dpr;
+
+                this.ctx.setTransform(
+                    dpr, 0,
+                    0, dpr,
+                    0, 0
+                );
+
+                return true;
+            }
+
+            // --------------------------------------------------
+            // 3.3 ELIMINAR OVERLAY
+            // --------------------------------------------------
+
+            onRemove() {
+
+                this.renderVersion++;
+
+                if (this.canvas) {
+                    this.canvas.remove();
+                    this.canvas = null;
+                    this.ctx = null;
+                }
+
+                console.log("[OVERLAY] Eliminado");
+            }
+
+            // --------------------------------------------------
+            // 4. CARGAR TESela MVT
+            // --------------------------------------------------
+
+            cargarTesela(z, x, y) {
+
+                const n = Math.pow(2, z);
+
+                // Normalizar X únicamente para solicitar el archivo.
+                const realX = ((x % n) + n) % n;
+
+                const key = `${z}/${realX}/${y}`;
+
+                if (this.cache.has(key)) {
+                    return this.cache.get(key);
+                }
+
+                const url =
+                    `api/tile.php?z=${z}&x=${realX}&y=${y}`;
+
+                const promesa = fetch(url)
+                    .then(async respuesta => {
+
+                        if (respuesta.status === 204 ||
+                            respuesta.status === 404) {
+                            return null;
+                        }
+
+                        if (!respuesta.ok) {
+                            throw new Error(
+                                `HTTP ${respuesta.status}: ${url}`
+                            );
+                        }
+
+                        const buffer =
+                            await respuesta.arrayBuffer();
+
+                        if (buffer.byteLength === 0) {
+                            return null;
+                        }
+
+                        const vectorTile = new VectorTile(
+                            new Pbf(new Uint8Array(buffer))
+                        );
+
+                        return vectorTile;
+                    })
+                    .catch(error => {
+
+                        console.error(
+                            "[ERROR TESela]",
+                            key,
+                            error
+                        );
+
+                        this.cache.delete(key);
+
+                        return null;
+                    });
+
+                this.cache.set(key, promesa);
+
+                return promesa;
+            }
+
+            // --------------------------------------------------
+            // 5. OBTENER TESelas VISIBLES
+            // --------------------------------------------------
+
+            obtenerTareas(bounds, z) {
+
+                const ne = bounds.getNorthEast();
+                const sw = bounds.getSouthWest();
+
+                const xMin = tileX(sw.lng(), z);
+                const xMax = tileX(ne.lng(), z);
+
+                const yMin = Math.max(
+                    0,
+                    tileY(ne.lat(), z)
+                );
+
+                const yMax = Math.min(
+                    Math.pow(2, z) - 1,
+                    tileY(sw.lat(), z)
+                );
+
+                const tareas = [];
+
+                for (let x = xMin; x <= xMax; x++) {
+
+                    for (let y = yMin; y <= yMax; y++) {
+
+                        tareas.push({
+                            x,
+                            y,
+                            promesa: this.cargarTesela(z, x, y)
+                        });
+                    }
+                }
+
+                return tareas;
+            }
+
+            // --------------------------------------------------
+            // 6. DIBUJAR GEOMETRÍAS
+            // --------------------------------------------------
+
+            dibujarTesela(vectorTile, tarea, projection, z) {
+
+                if (!vectorTile) {
+                    return 0;
+                }
+
+                const n = Math.pow(2, z);
+
+                /*
+                 * Se conserva la X original para calcular
+                 * correctamente la posición geográfica.
+                 *
+                 * La X normalizada se usa exclusivamente
+                 * para solicitar la tesela al servidor.
+                 */
+
+                const x = tarea.x;
+                const y = tarea.y;
+
+                const esquinaNW = tileCorner(x, y, z);
+                const esquinaSE = tileCorner(x + 1, y + 1, z);
+
+                /*
+                 * Coordenadas relativas al contenedor del mapa.
+                 *
+                 * El Canvas ya está colocado en (0,0) del mapa.
+                 * Por eso no agregamos ni restamos offsets.
+                 */
+
+                const nw = projection.fromLatLngToContainerPixel(
+                    new google.maps.LatLng(
+                        esquinaNW.lat,
+                        esquinaNW.lng
+                    )
+                );
+
+                const se = projection.fromLatLngToContainerPixel(
+                    new google.maps.LatLng(
+                        esquinaSE.lat,
+                        esquinaSE.lng
+                    )
+                );
+
+                if (!nw || !se) {
+                    return 0;
+                }
+
+                const ancho = se.x - nw.x;
+                const alto = se.y - nw.y;
+
+                if (
+                    !Number.isFinite(ancho) ||
+                    !Number.isFinite(alto) ||
+                    ancho <= 0 ||
+                    alto <= 0
+                ) {
+                    return 0;
+                }
+
+                let total = 0;
+
+                for (const nombre of Object.keys(vectorTile.layers)) {
+
+                    const capa = vectorTile.layers[nombre];
+
+                    for (let i = 0; i < capa.length; i++) {
+
+                        const feature = capa.feature(i);
+
+                        // Solo polígonos y multipolígonos.
+                        if (feature.type !== 3) continue;
+
+                        const geometria = feature.loadGeometry();
+
+                        this.ctx.beginPath();
+
+                        for (const anillo of geometria) {
+
+                            if (!anillo.length) continue;
+
+                            const primerPunto = anillo[0];
+
+                            this.ctx.moveTo(
+                                nw.x +
+                                (primerPunto.x / capa.extent) * ancho,
+
+                                nw.y +
+                                (primerPunto.y / capa.extent) * alto
+                            );
+
+                            for (
+                                let j = 1;
+                                j < anillo.length;
+                                j++
+                            ) {
+
+                                const punto = anillo[j];
+
+                                this.ctx.lineTo(
+                                    nw.x +
+                                    (punto.x / capa.extent) * ancho,
+
+                                    nw.y +
+                                    (punto.y / capa.extent) * alto
+                                );
+                            }
+
+                            this.ctx.closePath();
+                        }
+
+                        this.ctx.fillStyle = COLOR_POLIGONO;
+
+                        this.ctx.fill("evenodd");
+
+                        total++;
+                    }
+                }
+
+                return total;
+            }
+
+            // --------------------------------------------------
+            // 7. CICLO PRINCIPAL DE RENDERIZADO
+            // --------------------------------------------------
+
+            draw() {
+
+                if (!this.canvas || !this.ctx) return;
+
+                const bounds = this.map.getBounds();
+
+                if (!bounds) return;
+
+                if (!this.actualizarCanvas()) return;
+
+                const zoom = this.map.getZoom();
+                const z = Math.floor(zoom);
+
+                if (z < MIN_ZOOM || z > MAX_ZOOM) {
+
+                    this.ctx.clearRect(
+                        0, 0,
+                        this.width,
+                        this.height
+                    );
+
+                    informar(
+                        `Zoom permitido: ${MIN_ZOOM} a ${MAX_ZOOM}`
+                    );
+
+                    return;
+                }
+
+                const projection = this.getProjection();
+
+                if (!projection) return;
+
+                const tareas = this.obtenerTareas(bounds, z);
+
+                const version = ++this.renderVersion;
+
+                informar(
+                    `Zoom ${z} | Solicitando ${tareas.length} teselas...`
+                );
+
+                Promise.all(
+                    tareas.map(t => t.promesa)
+                ).then(resultados => {
+
+                    // Evitar dibujar una vista anterior.
+                    if (version !== this.renderVersion) return;
+
+                    if (!this.canvas || !this.ctx) return;
+
+                    /*
+                     * Verificar que el mapa no haya cambiado
+                     * de dimensiones mientras cargaban las teselas.
+                     */
+
+                    const div = this.map.getDiv();
+
+                    if (
+                        div.clientWidth !== this.width ||
+                        div.clientHeight !== this.height
+                    ) {
+                        this.draw();
+                        return;
+                    }
+
+                    /*
+                     * Restaurar transformación DPR.
+                     * clearRect trabaja en coordenadas CSS.
+                     */
+
+                    this.ctx.setTransform(
+                        this.dpr, 0,
+                        0, this.dpr,
+                        0, 0
+                    );
+
+                    this.ctx.clearRect(
+                        0,
+                        0,
+                        this.width,
+                        this.height
+                    );
+
+                    let totalPoligonos = 0;
+                    let teselasConDatos = 0;
+
+                    for (let i = 0; i < tareas.length; i++) {
+
+                        const vectorTile = resultados[i];
+
+                        if (!vectorTile) continue;
+
+                        const cantidad = this.dibujarTesela(
+                            vectorTile,
+                            tareas[i],
+                            projection,
+                            z
+                        );
+
+                        if (cantidad > 0) {
+                            teselasConDatos++;
+                            totalPoligonos += cantidad;
+                        }
+                    }
+
+                    informar(
+                        `Zoom ${z} | Teselas: ${teselasConDatos}/${tareas.length}` +
+                        ` | Polígonos: ${totalPoligonos}`
+                    );
+
+                    console.log(
+                        "[5] Renderizado terminado",
+                        {
+                            zoom: z,
+                            teselas: tareas.length,
+                            teselasConDatos,
+                            poligonos: totalPoligonos,
+                            canvas: this.canvas.getBoundingClientRect().toJSON()
+                        }
+                    );
+
+                }).catch(error => {
+
+                    console.error("[ERROR RENDERIZADO]", error);
+
+                    informar("Error durante el renderizado.");
+                });
+            }
+        }
+
+        // --------------------------------------------------
+        // 8. CONECTAR OVERLAY
+        // --------------------------------------------------
+
+        const overlay = new MVTCanvasOverlay(mapa);
+
+        overlay.setMap(mapa);
+
+        window.mapa = mapa;
+        window.overlay = overlay;
+
+        /*
+         * OverlayView ya recibe llamadas draw() de Google Maps
+         * al cambiar la vista. No duplicamos el listener idle.
+         */
+
+        window.addEventListener("resize", () => {
+            overlay.draw();
+        });
+
+        console.log("[6] Overlay conectado a Google Maps");
+
+        informar("Google Maps iniciado. Esperando teselas...");
+    }
+
+    // --------------------------------------------------
+    // 9. CARGAR GOOGLE MAPS
+    // --------------------------------------------------
+
+    window.iniciarMapa = iniciarMapa;
+
+    console.log("[1] Cargando Google Maps...");
+
+    const script = document.createElement("script");
+
+    script.src =
+        "https://maps.googleapis.com/maps/api/js" +
+        `?key=${API_KEY}` +
+        "&loading=async" +
+        "&callback=iniciarMapa" +
+        "&v=weekly";
+
+    script.async = true;
+
+    script.onerror = () => {
+        informar(
+            "No se pudo cargar Google Maps. Revisa la API Key."
+        );
+    };
+
+    document.head.appendChild(script);
+
+</script>
+
+</body>
+</html>

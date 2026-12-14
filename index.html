@@ -1,0 +1,135 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visor MVT - Secciones electorales</title>
+
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            font-family: Arial, sans-serif;
+        }
+
+        #map {
+            width: 100%;
+            height: 100%;
+        }
+
+        #info {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            z-index: 10;
+            background: white;
+            padding: 12px 16px;
+            border-radius: 6px;
+            box-shadow: 0 2px 8px #0003;
+            max-width: 330px;
+        }
+
+        #info pre {
+            white-space: pre-wrap;
+            font-size: 12px;
+        }
+    </style>
+
+    <!-- deck.gl -->
+    <script src="https://unpkg.com/deck.gl@^9.0.0/dist.min.js"></script>
+
+    <!-- Google Maps -->
+    <script
+        src="https://maps.googleapis.com/maps/api/js?key=AIzaSyCw42oKA6idOiNV51RXLHzRwYwn7MerDBI&callback=iniciarMapa&v=weekly"
+        async defer>
+    </script>
+</head>
+
+<body>
+
+    <div id="info">
+        <strong>Visor de secciones electorales</strong>
+        <div id="estado">Cargando mapa...</div>
+        <pre id="atributos">Haz clic en una sección.</pre>
+    </div>
+
+    <div id="map"></div>
+
+    <script>
+        let mapa;
+        let overlay;
+
+        function iniciarMapa() {
+
+            mapa = new google.maps.Map(
+                document.getElementById("map"),
+                {
+                    center: {
+                        lat: 19.381114,
+                        lng: -99.225769
+                    },
+                    zoom: 10,
+                    mapId: "f783d4767a5c1988",
+                    mapTypeControl: true,
+                    streetViewControl: false
+                }
+            );
+
+            const capaSecciones = new deck.MVTLayer({
+                id: "secciones-electorales",
+
+                data: "api/tile.php?z={z}&x={x}&y={y}",
+
+                minZoom: 5,
+                maxZoom: 16,
+
+                pickable: true,
+                autoHighlight: true,
+
+                getFillColor: [138, 56, 128, 70],
+                getLineColor: [107, 42, 99, 220],
+                getLineWidth: 1,
+                lineWidthMinPixels: 1,
+
+                onClick: (info) => {
+                    if (info.object) {
+                        const propiedades =
+                            info.object.properties || {};
+
+                        document.getElementById("atributos").textContent =
+                            JSON.stringify(propiedades, null, 2);
+                    }
+                },
+
+                onHover: (info) => {
+                    document.getElementById("estado").textContent =
+                        info.object
+                        ? "Sección seleccionada: " +
+                          (info.object.properties?.seccion ?? "Sin dato")
+                        : "Explora las secciones";
+                },
+
+                onDataLoad: () => {
+                    console.log("Teselas MVT recibidas");
+                }
+            });
+
+            overlay = new deck.GoogleMapsOverlay({
+                layers: [capaSecciones],
+                interleaved: false
+            });
+
+            overlay.setMap(mapa);
+
+            document.getElementById("estado").textContent =
+                "Mapa iniciado. Cargando secciones...";
+
+            console.log("Google Maps y deck.gl iniciados");
+        }
+    </script>
+
+</body>
+</html>

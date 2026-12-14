@@ -1,0 +1,199 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Prueba MVT con Canvas 2D</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 25px;
+            background: #f5f5f5;
+        }
+
+        h2 {
+            color: #333;
+        }
+
+        #estado {
+            padding: 12px;
+            background: white;
+            border-radius: 6px;
+            margin-bottom: 15px;
+        }
+
+        canvas {
+            display: block;
+            width: min(90vw, 650px);
+            height: auto;
+            background: white;
+            border: 1px solid #aaa;
+        }
+
+        #resultado {
+            margin-top: 15px;
+            padding: 12px;
+            background: white;
+            white-space: pre-wrap;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h2>Prueba de teselas vectoriales MVT</h2>
+
+    <div id="estado">Iniciando prueba...</div>
+
+    <canvas id="lienzo" width="512" height="512"></canvas>
+
+    <div id="resultado"></div>
+
+    <script type="module">
+
+        import { VectorTile } from
+            "https://esm.sh/@mapbox/vector-tile@2.0.4";
+
+        import Pbf from
+            "https://esm.sh/pbf@3.2.1";
+
+        const URL_TILE =
+            "api/tile.php?z=5&x=7&y=14";
+
+        const canvas = document.getElementById("lienzo");
+        const ctx = canvas.getContext("2d");
+
+        const estado = document.getElementById("estado");
+        const resultado = document.getElementById("resultado");
+
+        async function probarMVT() {
+
+            try {
+
+                estado.textContent = "1. Descargando tesela MVT...";
+
+                const respuesta = await fetch(URL_TILE);
+
+                if (!respuesta.ok) {
+                    throw new Error(
+                        "Error HTTP: " + respuesta.status
+                    );
+                }
+
+                if (respuesta.status === 204) {
+                    throw new Error(
+                        "La tesela no contiene información."
+                    );
+                }
+
+                const buffer = await respuesta.arrayBuffer();
+
+                estado.textContent =
+                    "2. Tesela recibida. Decodificando geometrías...";
+
+                const bytes = new Uint8Array(buffer);
+
+                const pbf = new Pbf(bytes);
+                const vectorTile = new VectorTile(pbf);
+
+                const nombresCapas =
+                    Object.keys(vectorTile.layers);
+
+                if (nombresCapas.length === 0) {
+                    throw new Error(
+                        "La tesela no contiene capas vectoriales."
+                    );
+                }
+
+                let totalFeatures = 0;
+                let totalPoligonos = 0;
+
+                ctx.clearRect(0, 0, 512, 512);
+
+                for (const nombre of nombresCapas) {
+
+                    const capa = vectorTile.layers[nombre];
+
+                    totalFeatures += capa.length;
+
+                    for (let i = 0; i < capa.length; i++) {
+
+                        const feature = capa.feature(i);
+                        const geometria = feature.loadGeometry();
+
+                        if (feature.type !== 3) {
+                            continue;
+                        }
+
+                        totalPoligonos++;
+
+                        ctx.beginPath();
+
+                        for (const anillo of geometria) {
+
+                            if (anillo.length === 0) {
+                                continue;
+                            }
+
+                            ctx.moveTo(
+                                anillo[0].x * 512 / capa.extent,
+                                anillo[0].y * 512 / capa.extent
+                            );
+
+                            for (let j = 1; j < anillo.length; j++) {
+
+                                ctx.lineTo(
+                                    anillo[j].x * 512 / capa.extent,
+                                    anillo[j].y * 512 / capa.extent
+                                );
+
+                            }
+
+                            ctx.closePath();
+                        }
+
+                        ctx.fillStyle = "rgba(138, 56, 128, 0.35)";
+                        ctx.strokeStyle = "#6b2a63";
+                        ctx.lineWidth = 1;
+
+                        ctx.fill("evenodd");
+                        ctx.stroke();
+                    }
+                }
+
+                estado.textContent =
+                    "3. ¡Tesela procesada correctamente!";
+
+                resultado.textContent =
+                    "RESULTADOS\n\n" +
+                    "Tamaño recibido: " + bytes.length + " bytes\n" +
+                    "Capas encontradas: " + nombresCapas.join(", ") + "\n" +
+                    "Total de entidades: " + totalFeatures + "\n" +
+                    "Polígonos dibujados: " + totalPoligonos + "\n" +
+                    "Motor gráfico: Canvas 2D\n" +
+                    "WebGL: No utilizado";
+
+                console.log("Tesela:", vectorTile);
+                console.log("Capas:", nombresCapas);
+                console.log("Entidades:", totalFeatures);
+                console.log("Polígonos:", totalPoligonos);
+
+            } catch (error) {
+
+                estado.textContent =
+                    "Error durante la prueba.";
+
+                resultado.textContent = error.message;
+
+                console.error(error);
+            }
+        }
+
+        probarMVT();
+
+    </script>
+
+</body>
+</html>
