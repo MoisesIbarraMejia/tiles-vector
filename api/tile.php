@@ -9,8 +9,19 @@
 // No mostrar errores internos al navegador.
 ini_set('display_errors', '0');
 
-// Ruta del archivo MBTiles combinado.
-$mbtiles = dirname(__DIR__) . '/data/marco_geografico.mbtiles';
+$fuentes = [
+    'marco' => 'marco_z18.mbtiles',
+    'admin' => 'admin_z13.mbtiles',
+];
+
+$src = $_GET['src'] ?? 'marco';
+
+if (!isset($fuentes[$src])) {
+    http_response_code(400);
+    exit('Fuente inválida');
+}
+
+$mbtiles = dirname(__DIR__) . '/data/' . $fuentes[$src];
 
 // Recibir coordenadas XYZ.
 $z = isset($_GET['z']) ? filter_var($_GET['z'], FILTER_VALIDATE_INT) : false;
@@ -81,36 +92,45 @@ try {
     // Evitar que PHP o Apache compriman nuevamente la respuesta.
     ini_set('zlib.output_compression', '0');
 
-    // Limpiar posibles buffers de salida.
     while (ob_get_level() > 0) {
         ob_end_clean();
     }
 
-    // Detectar si la tesela está comprimida con GZIP.
     $isGzip = (
         strlen($tile) >= 2 &&
         ord($tile[0]) === 0x1f &&
         ord($tile[1]) === 0x8b
     );
 
-    // Descomprimir la tesela dentro de PHP.
-    if ($isGzip) {
+    // ETag basado en coordenadas + fecha del mbtiles.
+    $etag = '"' . md5("$src/$z/$x/$y|" . filemtime($mbtiles)) . '"';
 
-        $decodedTile = gzdecode($tile);
+    header('Content-Type: application/vnd.mapbox-vector-tile');
+    header('Cache-Control: public, max-age=86400');
+    header('ETag: ' . $etag);
+    header('Vary: Accept-Encoding');
 
-        if ($decodedTile === false) {
-            http_response_code(500);
-            exit('Error al descomprimir la tesela GZIP');
-        }
-
-        $tile = $decodedTile;
+    if (($_SERVER['HTTP_IF_NONE_MATCH'] ?? '') === $etag) {
+        http_response_code(304);
+        exit;
     }
 
-    // Entregar MVT sin compresión HTTP.
-    header('Content-Type: application/vnd.mapbox-vector-tile');
-    header('Cache-Control: no-store');
-    header('Content-Length: ' . strlen($tile));
+    if ($isGzip) {
+        $aceptaGzip = strpos($_SERVER['HTTP_ACCEPT_ENCODING'] ?? '', 'gzip') !== false;
 
+        if ($aceptaGzip) {
+            // Se envía comprimida tal como está en el mbtiles.
+            header('Content-Encoding: gzip');
+        } else {
+            $tile = gzdecode($tile);
+            if ($tile === false) {
+                http_response_code(500);
+                exit('Error al descomprimir la tesela GZIP');
+            }
+        }
+    }
+
+    header('Content-Length: ' . strlen($tile));
     echo $tile;
 
 } catch (Exception $e) {

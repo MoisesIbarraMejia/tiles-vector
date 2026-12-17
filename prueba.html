@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Abrir Visor</title>
+</head>
+
+<body>
+
+  <button onclick="abrirVentana()">Abrir Visor</button>
+
+  <script>
+    let ventanaVisor = null;
+
+    function abrirVentana() {
+      // Ruta relativa a esta página: funciona igual en localhost y en el servidor.
+      const url = "https://devgeoutcdmx.iecm.mx/tiles-vector/visor-canvas.html";
+
+
+
+      // Celulares y pantallas chicas: window.open ignora el tamaño, así que se abre
+      // en la misma pestaña (el visor ya es responsive).
+      const esChico = Math.min(screen.availWidth, screen.availHeight) <= 600 ||
+                      window.matchMedia("(pointer: coarse)").matches;
+
+      if (esChico) {
+        location.href = url;
+        return;
+      }
+
+      // Si ya está abierta, solo se trae al frente (sin recargar el visor).
+      if (ventanaVisor && !ventanaVisor.closed) {
+        ventanaVisor.focus();
+        return;
+      }
+
+      // Tamaño ideal o el 90% de la pantalla si ésta es más pequeña
+      const ancho = Math.min(1800, Math.floor(screen.availWidth * 0.90));
+      const alto = Math.min(1200, Math.floor(screen.availHeight * 0.90));
+
+      // Centrada en el área disponible (considera monitores dobles)
+      const izquierda = Math.floor((screen.availWidth - ancho) / 2) + (screen.availLeft || 0);
+      const arriba = Math.floor((screen.availHeight - alto) / 2) + (screen.availTop || 0);
+
+      ventanaVisor = window.open(
+        url,
+        "VisorIECM",
+        `width=${ancho},height=${alto},top=${arriba},left=${izquierda},resizable=yes,scrollbars=no`
+      );
+
+      // Si el navegador bloqueó la ventana emergente, se abre en pestaña nueva.
+      if (!ventanaVisor) {
+        window.open(url, "_blank");
+      }
+    }
+  </script>
+
+</body>
+
+</html>
